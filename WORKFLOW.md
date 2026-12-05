@@ -340,3 +340,39 @@ Repeated inconsistent spellings of the same sound are the reliable signal.
 **Song highlighting drifts or vanishes** — add the lyrics as `NAME.txt` and
 use `--music`. Check the agreement percentage; a low figure usually means a
 repeated chorus was not written out in full.
+
+---
+
+## Trimming
+
+Keep only part of a file or lesson. Nothing is ever deleted.
+
+**Before processing** (saves transcription and translation cost):
+
+```bash
+python make.py media/show.mp4 --trim 1:30-12:45      # either end optional: 2:00-  or  -10:00
+python trim.py media/show.mp4 --start 1:30 --end 12:45   # just cut, no pipeline
+```
+
+In a queue file, add the range to a line after ` | `:
+
+```
+media/show1.mp4 | 1:30-12:45
+https://youtu.be/abc123 | 0:45-
+```
+
+The cut is written beside the original as `NAME_trim.ext`; the original is left
+alone. If the file has supporting text, supply it as `NAME_trim.txt`.
+
+**After import** (in the app, no PC needed): on a lesson card tap **⋯ → Trim…**,
+or while watching open **••• → Trim this lesson**. Set an in and out time, or
+use **Use current time** to capture them from the playhead. Playback starts at
+the in point and stops at the out point, sentences outside are hidden, and the
+card shows ✂. **Remove trim** brings everything back. Trims are saved with your
+backup. The player's own seek bar still shows the full length; scrubbing
+outside the range snaps back inside it.
+
+## Captions
+
+The **CC** button cycles Off, ES, EN, ES·EN. **EN·1** shows the English for the
+current line only. **⛶** enters a full-screen mode with captions over the video.

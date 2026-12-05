@@ -16,7 +16,7 @@
 
 'use strict';
 
-const APP_VERSION = '2026-11-12a';
+const APP_VERSION = '2026-12-05a';
 
 /* Make silent failures visible: a script error anywhere shows up as a message
    instead of a button that simply does nothing. */
@@ -245,9 +245,47 @@ async function importFile(file) {
 
 /* ------------------------------------------------------------ library */
 
-function lessonKnown(doc, lang) {
+/* ---- trim: keep only part of a lesson --------------------------------
+ * Non-destructive. The full transcript stays on the device; a trim is just an
+ * in and out time stored as a lesson override, so it can be widened again
+ * later, rides along in backups, and survives re-import. A sentence counts as
+ * inside when its midpoint is, so a cut that lands mid-sentence keeps the
+ * sentences you were aiming at rather than dropping them.
+ */
+const trimOf = man => ({
+  a: man && man.trimIn != null ? man.trimIn : 0,
+  b: man && man.trimOut != null ? man.trimOut : (man && man.duration) || 1e9,
+  on: !!man && (man.trimIn != null || man.trimOut != null),
+});
+
+function segIn(man, s) {
+  const t = trimOf(man);
+  if (!t.on || s.start == null) return true;
+  const mid = (s.start + s.end) / 2;
+  return mid >= t.a && mid <= t.b;
+}
+
+const trimmedSegs = (man, doc) => doc.segments.filter(s => segIn(man, s));
+
+function parseClock(s) {
+  s = (s || '').trim();
+  if (!s) return null;
+  const parts = s.split(':');
+  if (parts.length > 3 || !parts.every(p => /^\d+(\.\d+)?$/.test(p))) return NaN;
+  return parts.reduce((acc, p) => acc * 60 + parseFloat(p), 0);
+}
+
+function fmtClock(t) {
+  if (t == null) return '';
+  const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = Math.floor(t % 60);
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+           : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function lessonKnown(doc, lang, man) {
   const set = new Set();
-  doc.segments.forEach(s => s.tokens.forEach(t => t.lemma && set.add(t.lemma)));
+  (man ? trimmedSegs(man, doc) : doc.segments)
+    .forEach(s => s.tokens.forEach(t => t.lemma && set.add(t.lemma)));
   let known = 0;
   set.forEach(l => {
     const st = S.vocab[lang + ':' + l];
@@ -315,9 +353,11 @@ function cardsHtml(rows) {
         + (S.sel ? '' : `<button class="sren" data-sren="${esc(k)}">Rename</button>`) + `</div>`;
     }
     for (const r of items) {
-      const { total, known } = lessonKnown(r.doc, r.man.language);
+      const { total, known } = lessonKnown(r.doc, r.man.language, r.man);
       const pct = total ? Math.round(known / total * 100) : 0;
-      const mins = Math.round(r.man.duration / 60);
+      const tt = trimOf(r.man);
+      const len = Math.min(tt.b, r.man.duration) - tt.a;
+      const mins = len >= 90 ? Math.round(len / 60) : null;
       const secs = S.studied[r.man.id] || 0;
       const done = secs > 30 ? ` · studied ${Math.round(secs / 60)}m` : '';
       const picked = S.sel && S.sel.has(r.man.id);
@@ -325,7 +365,7 @@ function cardsHtml(rows) {
         ${S.sel ? `<span class="ck">${picked ? '✓' : ''}</span>` : ''}
         <div class="body">
           <h3>${esc(r.man.title)}</h3>
-          <div class="meta">${r.man.kind} · ${mins} min · ${r.man.segments} sentences${done}</div>
+          <div class="meta">${r.man.kind} · ${mins != null ? mins + ' min' : Math.round(len) + ' s'}${tt.on ? ' ✂' : ''} · ${tt.on ? trimmedSegs(r.man, r.doc).length : r.man.segments} sentences${done}</div>
           <div class="known">${pct}% known words (${known}/${total})</div>
         </div>
         ${S.sel ? '' : `<button class="mv" data-move="${r.man.id}" aria-label="Edit or move">⋯</button>
@@ -431,6 +471,7 @@ async function setMeta(id, set) {
   await emit('meta', { lesson: id, set });
   const row = S.lessons.find(r => r.man.id === id);
   if (row) overlay(row.man);
+  if (S.man && S.man.id === id) overlay(S.man);   // the open lesson holds its own copy
 }
 
 const seriesList = () => [...new Set(S.lessons.map(r => r.man.series).filter(Boolean))].sort();
@@ -449,9 +490,11 @@ function showEdit(id) {
     <div class="lm" style="margin-top:12px">Chapter number (orders it within the series)</div>
     <div class="row"><input id="ec" inputmode="numeric" value="${m.chapter == null ? '' : m.chapter}" style="width:90px"></div>
     <div class="row"><button id="esave" class="on">Save</button>
-      <button id="efolder">Folder…</button><button id="sheetclose">Cancel</button></div>`);
+      <button id="efolder">Folder…</button><button id="etrim">Trim…</button>
+      <button id="sheetclose">Cancel</button></div>`);
   $('sheetclose').onclick = hideSheet;
   $('efolder').onclick = () => showMove([id]);
+  $('etrim').onclick = () => showTrim(id);
   $('esave').onclick = async () => {
     const title = $('et').value.trim() || m.title;
     const series = $('es').value.trim();
@@ -461,6 +504,60 @@ function showEdit(id) {
     hideSheet(); renderLibrary();
     if (S.man && S.man.id === id) $('title').textContent = title;
   };
+}
+
+function showTrim(id) {
+  const row = S.lessons.find(r => r.man.id === id);
+  if (!row) return;
+  const m = row.man;
+  const live = S.man && S.man.id === id && S.media;
+  const dur = m.duration || 0;
+  showSheet(`<div class="hw">Trim: ${esc(m.title)}</div>
+    <div class="lm">Keep only the part between these times. Nothing is deleted, so you can widen it again any time. Total length ${fmtClock(dur)}.</div>
+    <div class="lm" style="margin-top:12px">In (start)</div>
+    <div class="row"><input id="ti" inputmode="text" placeholder="0:00" value="${m.trimIn != null ? fmtClock(m.trimIn) : ''}" style="width:110px">
+      ${live ? '<button id="tinow">Use current time</button>' : ''}</div>
+    <div class="lm" style="margin-top:12px">Out (end), blank for the end</div>
+    <div class="row"><input id="to" inputmode="text" placeholder="${fmtClock(dur)}" value="${m.trimOut != null ? fmtClock(m.trimOut) : ''}" style="width:110px">
+      ${live ? '<button id="tonow">Use current time</button>' : ''}</div>
+    <div class="row"><button id="tsave" class="on">Save</button>
+      <button id="treset">Remove trim</button><button id="sheetclose">Cancel</button></div>`);
+  $('sheetclose').onclick = hideSheet;
+  if (live) {
+    $('tinow').onclick = () => { $('ti').value = fmtClock(S.media.currentTime); };
+    $('tonow').onclick = () => { $('to').value = fmtClock(S.media.currentTime); };
+  }
+  const apply = async (tin, tout) => {
+    await setMeta(id, { trimIn: tin, trimOut: tout });
+    hideSheet();
+    renderLibrary();
+    if (live) applyTrim();
+    toast(tin == null && tout == null ? 'Trim removed'
+      : `Keeping ${fmtClock(tin || 0)} to ${fmtClock(tout == null ? dur : tout)}`);
+  };
+  $('treset').onclick = () => apply(null, null);
+  $('tsave').onclick = () => {
+    const a1 = parseClock($('ti').value), b1 = parseClock($('to').value);
+    if (Number.isNaN(a1) || Number.isNaN(b1)) { toast('Use a time like 1:30 or 1:02:30', 3500); return; }
+    const tin = a1 && a1 > 0 ? a1 : null;
+    const tout = b1 != null && (!dur || b1 < dur - 0.5) ? b1 : null;
+    if (tout != null && tout <= (tin || 0) + 1) { toast('The out time must be after the in time', 3500); return; }
+    apply(tin, tout);
+  };
+}
+
+/* Re-apply a changed trim to the lesson that is open: hide or show sentences,
+   move the playhead inside the range, restart the current line. */
+function applyTrim() {
+  if (!S.man || !S.doc) return;
+  S.segs.forEach((s, si) => {
+    const el = $('g' + si);
+    if (el) el.classList.toggle('out', !segIn(S.man, s));
+  });
+  const tr = trimOf(S.man);
+  if (S.media && (S.media.currentTime < tr.a || S.media.currentTime > tr.b)) S.media.currentTime = tr.a;
+  S.curSeg = -2; S.curTok = -2;       // force the next frame to redraw
+  updateStat();
 }
 
 function showSeriesRename(name) {
@@ -581,6 +678,14 @@ async function openLesson(id) {
   applyCapMode(capMode(), false);
   updateStat();
 
+  S.media.addEventListener('play', () => {
+    const tr = trimOf(S.man);
+    if (tr.on && !S.sliceBusy && S.media.currentTime >= tr.b - 0.1) S.media.currentTime = tr.a;
+  });
+  const tr0 = trimOf(row.man);
+  if (tr0.on && tr0.a > 0) {
+    S.media.addEventListener('loadedmetadata', () => { S.media.currentTime = tr0.a; }, { once: true });
+  }
   S.media.addEventListener('play', startClock);
   S.media.addEventListener('pause', stopClock);
   S.media.addEventListener('ended', stopClock);
@@ -631,7 +736,7 @@ function renderScript() {
       cur = b;
     });
     if (cur < s.text.length) out += esc(s.text.slice(cur));
-    return `<div class="seg" id="g${si}" data-si="${si}">`
+    return `<div class="seg${segIn(S.man, s) ? '' : ' out'}" id="g${si}" data-si="${si}">`
          + `<div class="txt">${out}</div>`
          + `<div class="tr">${esc(s.translation || '')}</div></div>`;
   }).join('');
@@ -687,7 +792,7 @@ function renderCaption(si) {
 
 function updateStat() {
   if (!S.doc) return;
-  const { total, known } = lessonKnown(S.doc, S.man.language);
+  const { total, known } = lessonKnown(S.doc, S.man.language, S.man);
   $('stat').textContent = total ? Math.round(known / total * 100) + '%' : '';
 }
 
@@ -755,6 +860,17 @@ function loop() {
   if (!S.media) return;
   const t = S.media.currentTime;
 
+  const tr = trimOf(S.man);
+  if (tr.on && !S.sliceBusy) {
+    if (t >= tr.b - 0.02) {
+      if (!S.media.paused) S.media.pause();
+      if (t > tr.b + 0.1) S.media.currentTime = tr.b;
+    } else if (t < tr.a - 0.25) {
+      S.media.currentTime = tr.a;
+      return;
+    }
+  }
+
   const si = segAt(t);
 
   if (si !== S.curSeg) {
@@ -796,6 +912,8 @@ function loop() {
 
 function seek(t) {
   if (t == null || !S.media) return;
+  const tr = trimOf(S.man);
+  if (tr.on) t = Math.max(tr.a, Math.min(t, tr.b - 0.05));
   S.media.currentTime = t;
   S.media.play().catch(() => {});
 }
@@ -811,6 +929,7 @@ function seek(t) {
 function segAt(t) {
   for (let i = 0; i < S.segs.length; i++) {
     const s = S.segs[i];
+    if (!segIn(S.man, s)) continue;
     if (s.start != null && t >= s.start - 0.05 && t <= s.end + 0.05) return i;
   }
   return -1;
@@ -823,7 +942,7 @@ function segNear(t) {
   let best = -1;
   for (let i = 0; i < S.segs.length; i++) {
     const s = S.segs[i];
-    if (s.start == null) continue;
+    if (s.start == null || !segIn(S.man, s)) continue;
     if (s.start <= t + 0.05) best = i; else break;
   }
   return best;
@@ -834,8 +953,9 @@ function goSeg(d) {
   const t = S.media ? S.media.currentTime : 0;
 
   if (d > 0) {
-    const nxt = S.segs.find(s => s.start != null && s.start > t + 0.15);
-    seek(nxt ? nxt.start : S.segs[S.segs.length - 1].start);
+    const live = S.segs.filter(s => s.start != null && segIn(S.man, s));
+    const nxt = live.find(s => s.start > t + 0.15);
+    seek(nxt ? nxt.start : live.length ? live[live.length - 1].start : t);
     return;
   }
 
@@ -843,7 +963,13 @@ function goSeg(d) {
   // Inside a sentence, "back" means the one before it. In a gap, it means
   // the sentence that just finished.
   let target = inside >= 0 ? inside - 1 : segNear(t);
-  if (target < 0) target = 0;
+  // Step over anything trimmed away.
+  while (target >= 0 && !segIn(S.man, S.segs[target])) target--;
+  if (target < 0) {
+    const first = S.segs.find(s => s.start != null && segIn(S.man, s));
+    seek(first ? first.start : 0);
+    return;
+  }
   seek(S.segs[target].start);
 }
 
@@ -871,7 +997,9 @@ function playSlice(start, end, btn) {
   if (sliceWatch) { cancelAnimationFrame(sliceWatch); sliceWatch = null; }
   if (btn) btn.textContent = '‖';
 
+  S.sliceBusy = true;
   const done = () => {
+    S.sliceBusy = false;
     if (sliceWatch) { cancelAnimationFrame(sliceWatch); sliceWatch = null; }
     m.pause();
     m.currentTime = restore;
@@ -1145,6 +1273,7 @@ async function showMenu() {
     ${warn}
     <div class="row" style="flex-direction:column">
       <button data-act="log">Study log${todayStr ? ' · ' + todayStr : ''}</button>
+      ${S.man ? '<button data-act="trim">Trim this lesson</button>' : ''}
       <button data-act="practice">Practice / translate</button>
       <button data-act="cards">Flashcards${S.cardCount ? ' (' + S.cardCount + ')' : ''}</button>
       <button data-act="settings">Settings</button>
@@ -1160,6 +1289,7 @@ async function showMenu() {
     hideSheet();
     const a = b.dataset.act;
     if (a === 'log') showLog();
+    else if (a === 'trim') { hideSheet(); showTrim(S.man.id); }
     else if (a === 'practice') showPractice();
     else if (a === 'cards') showCards();
     else if (a === 'settings') showSettings();
