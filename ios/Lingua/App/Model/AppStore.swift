@@ -268,7 +268,9 @@ final class AppStore {
             throw AppError("Missing manifest — not a lesson package")
         }
         let manData = try zip.data("manifest.json")
-        let man = try JSONDecoder().decode(Manifest.self, from: manData)
+        let man: Manifest
+        do { man = try JSONDecoder().decode(Manifest.self, from: manData) }
+        catch { throw AppError(describeDecodeError(error, file: "manifest.json")) }
         guard zip.entries["lesson.json"] != nil else {
             throw AppError("This package predates lesson.json. Re-run package.py.")
         }
@@ -276,7 +278,12 @@ final class AppStore {
             throw AppError("Missing media in package")
         }
         let lessonData = try zip.data("lesson.json")
-        _ = try JSONDecoder().decode(LessonDoc.self, from: lessonData)   // fail before writing anything
+        do {   // fail before writing anything
+            let doc = try JSONDecoder().decode(LessonDoc.self, from: lessonData)
+            if doc.segments.isEmpty { throw AppError("no readable sentences") }
+        } catch {
+            throw AppError(describeDecodeError(error, file: "lesson.json"))
+        }
 
         // Build in a temporary folder, then swap in, so a failed import never
         // leaves half a lesson behind.

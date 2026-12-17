@@ -9,6 +9,14 @@ import Foundation
  * Field names match the JSON exactly so existing .lpkg files import as-is.
  */
 
+/* The PWA reads these files with JSON.parse and never checks types, so a
+ * package it accepts can hold a number where a string is expected, a string
+ * where a number is, null in place of a list, and so on. Decoding here is
+ * just as forgiving: each field takes whatever type it can sensibly read,
+ * and a token or sentence that can't be read at all is skipped rather than
+ * failing the whole lesson.
+ */
+
 struct Manifest: Codable, Equatable {
     var format: Int?
     var id: String
@@ -28,10 +36,51 @@ struct Manifest: Codable, Equatable {
     var trimOut: Double?
 
     var isAudio: Bool { kind == "audio" }
+
+    enum CodingKeys: String, CodingKey {
+        case format, id, title, language, kind, duration, media, segments,
+             series, chapter, source_filename, trimIn, trimOut
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = c.str(.id), !id.isEmpty else {
+            throw AppError("manifest.json has no lesson id")
+        }
+        guard let media = c.str(.media), !media.isEmpty else {
+            throw AppError("manifest.json doesn't name the media file")
+        }
+        self.id = id
+        self.media = media
+        format = c.int(.format)
+        title = c.str(.title) ?? id
+        language = c.str(.language) ?? "es"
+        kind = c.str(.kind) ?? (media.lowercased().hasSuffix(".m4a") ? "audio" : "video")
+        duration = c.num(.duration) ?? 0
+        segments = c.int(.segments)
+        series = c.str(.series)
+        chapter = c.int(.chapter)
+        source_filename = c.str(.source_filename)
+        trimIn = c.num(.trimIn)
+        trimOut = c.num(.trimOut)
+    }
 }
 
 struct LessonDoc: Codable {
     var segments: [Segment]
+
+    init(segments: [Segment]) { self.segments = segments }
+
+    enum CodingKeys: String, CodingKey { case segments }
+
+    init(from decoder: Decoder) throws {
+        // Normally {"segments": [...]}; a bare list of sentences also works.
+        if let c = try? decoder.container(keyedBy: CodingKeys.self) {
+            segments = c.list(Segment.self, .segments)
+        } else {
+            segments = (try decoder.singleValueContainer().decode([Lossy<Segment>].self)).compactMap(\.value)
+        }
+    }
 }
 
 struct Segment: Codable, Identifiable {
@@ -42,6 +91,29 @@ struct Segment: Codable, Identifiable {
     var translation: String?
     var tokens: [Token]
     var phrases: [Phrase]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, start, end, text, translation, tokens, phrases
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.int(.id)
+        start = c.num(.start)
+        end = c.num(.end)
+        text = c.str(.text) ?? ""
+        translation = c.str(.translation)
+        let n = text.unicodeScalars.count
+        // A word whose span falls outside its sentence would crash the
+        // transcript later, so it is dropped here.
+        tokens = c.list(Token.self, .tokens).filter {
+            $0.start_char >= 0 && $0.start_char <= $0.end_char && $0.end_char <= n
+        }
+        let ph = c.list(Phrase.self, .phrases).filter {
+            $0.start_char >= 0 && $0.start_char <= $0.end_char && $0.end_char <= n
+        }
+        phrases = ph.isEmpty ? nil : ph
+    }
 }
 
 struct Token: Codable {
@@ -66,26 +138,23 @@ struct Token: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        surface = try c.decode(String.self, forKey: .surface)
-        start_char = try c.decode(Int.self, forKey: .start_char)
-        end_char = try c.decode(Int.self, forKey: .end_char)
-        start = try c.decodeIfPresent(Double.self, forKey: .start)
-        end = try c.decodeIfPresent(Double.self, forKey: .end)
-        lemma = try c.decodeIfPresent(String.self, forKey: .lemma)
-        pos = try c.decodeIfPresent(String.self, forKey: .pos)
-        gloss = try c.decodeIfPresent(String.self, forKey: .gloss)
-        article = try c.decodeIfPresent(String.self, forKey: .article)
-        note = try c.decodeIfPresent(String.self, forKey: .note)
-        gloss_override = try c.decodeIfPresent(String.self, forKey: .gloss_override)
-        override_note = try c.decodeIfPresent(String.self, forKey: .override_note)
-        // The pipeline has written this as both a bool and 0/1 at times.
-        if let b = try? c.decodeIfPresent(Bool.self, forKey: .interpolated) {
-            interpolated = b
-        } else if let i = try? c.decodeIfPresent(Int.self, forKey: .interpolated) {
-            interpolated = i != 0
-        } else {
-            interpolated = nil
+        guard let a = c.int(.start_char), let b = c.int(.end_char) else {
+            throw AppError("word without a position")
         }
+        start_char = a
+        end_char = b
+        surface = c.str(.surface) ?? ""
+        start = c.num(.start)
+        end = c.num(.end)
+        lemma = c.str(.lemma)
+        pos = c.str(.pos)
+        gloss = c.str(.gloss)
+        article = c.str(.article)
+        note = c.str(.note)
+        gloss_override = c.str(.gloss_override)
+        override_note = c.str(.override_note)
+        // The pipeline has written this as both a bool and 0/1 at times.
+        interpolated = c.flag(.interpolated)
     }
 }
 
@@ -95,6 +164,96 @@ struct Phrase: Codable {
     var surface: String
     var gloss: String?
     var note: String?
+
+    enum CodingKeys: String, CodingKey { case start_char, end_char, surface, gloss, note }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let a = c.int(.start_char), let b = c.int(.end_char) else {
+            throw AppError("phrase without a position")
+        }
+        start_char = a
+        end_char = b
+        surface = c.str(.surface) ?? ""
+        gloss = c.str(.gloss)
+        note = c.str(.note)
+    }
+}
+
+/* ---- forgiving JSON reads --------------------------------------------------- */
+
+/// One element of a list that is skipped, not fatal, when it can't be read.
+struct Lossy<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+extension KeyedDecodingContainer {
+    /// A number, from a JSON number, a numeric string or a bool.
+    func num(_ k: Key) -> Double? {
+        if let d = try? decodeIfPresent(Double.self, forKey: k) { return d.isFinite ? d : nil }
+        if let s = try? decodeIfPresent(String.self, forKey: k) {
+            let v = Double(s.trimmingCharacters(in: .whitespaces))
+            return (v?.isFinite ?? false) ? v : nil
+        }
+        if let b = try? decodeIfPresent(Bool.self, forKey: k) { return b ? 1 : 0 }
+        return nil
+    }
+
+    func int(_ k: Key) -> Int? {
+        guard let d = num(k), abs(d) < 1e15 else { return nil }
+        return Int(d.rounded())
+    }
+
+    /// Text, from a string, or a number or bool written as text.
+    func str(_ k: Key) -> String? {
+        if let s = try? decodeIfPresent(String.self, forKey: k) { return s }
+        if let d = try? decodeIfPresent(Double.self, forKey: k), d.isFinite {
+            return d == d.rounded() && abs(d) < 1e15 ? String(Int(d)) : String(d)
+        }
+        if let b = try? decodeIfPresent(Bool.self, forKey: k) { return b ? "true" : "false" }
+        return nil
+    }
+
+    /// True or false, from a bool, 0/1, or "true"/"false".
+    func flag(_ k: Key) -> Bool? {
+        if let b = try? decodeIfPresent(Bool.self, forKey: k) { return b }
+        if let d = try? decodeIfPresent(Double.self, forKey: k) { return d != 0 }
+        if let s = try? decodeIfPresent(String.self, forKey: k) {
+            return ["true", "1", "yes"].contains(s.lowercased())
+        }
+        return nil
+    }
+
+    /// A list, skipping anything in it that can't be read. Missing or null is empty.
+    func list<T: Decodable>(_ t: T.Type, _ k: Key) -> [T] {
+        guard let l = try? decodeIfPresent([Lossy<T>].self, forKey: k) else { return [] }
+        return l.compactMap(\.value)
+    }
+}
+
+/// A decoding failure in words: which file, which field, what was wrong.
+func describeDecodeError(_ error: Error, file: String) -> String {
+    func path(_ p: [CodingKey]) -> String {
+        var out = ""
+        for key in p {
+            if let i = key.intValue { out += "[\(i)]" } else { out += (out.isEmpty ? "" : ".") + key.stringValue }
+        }
+        return out
+    }
+    switch error {
+    case DecodingError.dataCorrupted(let c):
+        let under = (c.underlyingError as NSError?)?.userInfo[NSDebugDescriptionErrorKey] as? String
+        return "\(file) isn't valid JSON" + (under.map { " (\($0))" } ?? "")
+    case DecodingError.typeMismatch(_, let c), DecodingError.valueNotFound(_, let c):
+        return "\(file): unexpected value at \(path(c.codingPath))"
+    case DecodingError.keyNotFound(let k, let c):
+        return "\(file): missing \(path(c.codingPath + [k]))"
+    case let e as AppError:
+        return "\(file): \(e.localizedDescription)"
+    default:
+        return "\(file): \(error.localizedDescription)"
+    }
 }
 
 enum WordStatus: String, CaseIterable {
