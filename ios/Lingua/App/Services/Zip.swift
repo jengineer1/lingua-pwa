@@ -117,8 +117,25 @@ final class ZipReader {
     /// Whole entry in memory. For the small JSON files only.
     func data(_ name: String) throws -> Data {
         guard let e = entries[name] else { throw ZipError.damaged("missing \(name)") }
+        if e.method == 8 {
+            // Read the compressed bytes whole and let Foundation inflate them
+            // (raw DEFLATE, as the PWA's DecompressionStream("deflate-raw")).
+            // The streaming inflater is kept as a second try.
+            try handle.seek(toOffset: try dataStart(e))
+            let raw = try handle.read(upToCount: Int(e.compressedSize)) ?? Data()
+            guard raw.count == Int(e.compressedSize) else {
+                throw ZipError.damaged("\(name) is cut short: \(raw.count) of \(e.compressedSize) bytes")
+            }
+            if let d = try? (raw as NSData).decompressed(using: .zlib) as Data,
+               d.count == Int(e.uncompressedSize) {
+                return d
+            }
+        }
         var out = Data()
         try stream(e) { out.append($0) }
+        if out.count != Int(e.uncompressedSize) {
+            throw ZipError.damaged("\(name) unpacked to \(out.count) bytes, expected \(e.uncompressedSize)")
+        }
         return out
     }
 

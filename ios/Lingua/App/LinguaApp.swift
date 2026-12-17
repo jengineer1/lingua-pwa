@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 import UniformTypeIdentifiers
 
@@ -57,6 +58,18 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.toast)
+        .alert("Import failed", isPresented: Binding(
+            get: { store.problem != nil },
+            set: { if !$0 { store.problem = nil } }
+        )) {
+            Button("Copy") {
+                UIPasteboard.general.string = store.problem
+                store.problem = nil
+            }
+            Button("OK", role: .cancel) { store.problem = nil }
+        } message: {
+            Text(store.problem ?? "")
+        }
         .foregroundStyle(Theme.fg)
         .task {
             guard !nagged else { return }

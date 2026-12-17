@@ -232,8 +232,21 @@ extension KeyedDecodingContainer {
     }
 }
 
+/// The bytes of a package's JSON file as the PWA reads them: its
+/// Blob.text() decodes UTF-8, swaps any bad byte for U+FFFD and drops a
+/// leading byte-order mark, and JSON.parse then sees clean text.
+func jsonText(_ d: Data) -> Data {
+    var scalars = String(decoding: d, as: UTF8.self).unicodeScalars[...]
+    if scalars.first == "\u{FEFF}" { scalars = scalars.dropFirst() }
+    var s = String(String.UnicodeScalarView(scalars))
+    while let last = s.unicodeScalars.last, last == "\u{0}" { s.unicodeScalars.removeLast() }
+    return Data(s.utf8)
+}
+
 /// A decoding failure in words: which file, which field, what was wrong.
-func describeDecodeError(_ error: Error, file: String) -> String {
+/// With the file's bytes, an unreadable file also says how big it is and
+/// how it starts and ends, which is usually enough to see what went wrong.
+func describeDecodeError(_ error: Error, file: String, data: Data? = nil) -> String {
     func path(_ p: [CodingKey]) -> String {
         var out = ""
         for key in p {
@@ -244,7 +257,22 @@ func describeDecodeError(_ error: Error, file: String) -> String {
     switch error {
     case DecodingError.dataCorrupted(let c):
         let under = (c.underlyingError as NSError?)?.userInfo[NSDebugDescriptionErrorKey] as? String
-        return "\(file) isn't valid JSON" + (under.map { " (\($0))" } ?? "")
+        var out = "\(file) isn't valid JSON"
+        let why = [c.debugDescription, under ?? ""].filter { !$0.isEmpty }.joined(separator: " / ")
+        if !why.isEmpty { out += ": " + why }
+        if !c.codingPath.isEmpty { out += " at " + path(c.codingPath) }
+        if let d = data {
+            func show(_ b: Data) -> String {
+                String(decoding: b, as: UTF8.self)
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .unicodeScalars.map { $0.value < 32 ? "·" : String($0) }.joined()
+            }
+            func hex(_ b: Data) -> String { b.map { String(format: "%02x", $0) }.joined(separator: " ") }
+            out += "\n\n\(d.count) bytes"
+            out += "\nStarts: " + show(d.prefix(60)) + "\n(" + hex(d.prefix(12)) + ")"
+            out += "\nEnds: " + show(d.suffix(40)) + "\n(" + hex(d.suffix(8)) + ")"
+        }
+        return out
     case DecodingError.typeMismatch(_, let c), DecodingError.valueNotFound(_, let c):
         return "\(file): unexpected value at \(path(c.codingPath))"
     case DecodingError.keyNotFound(let k, let c):

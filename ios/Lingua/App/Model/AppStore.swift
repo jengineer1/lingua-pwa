@@ -25,6 +25,8 @@ final class AppStore {
     private(set) var cards: [Card] = []
     private(set) var eventCount = 0
     var toast: String?
+    /// An error that needs reading, shown as an alert until dismissed.
+    var problem: String?
     var busy: String?
 
     let device: String
@@ -242,7 +244,8 @@ final class AppStore {
                     try await importPackage(url)
                 }
             } catch {
-                show(error.localizedDescription)
+                // Stays on screen until dismissed, with the full text to copy.
+                problem = "Couldn't import " + url.lastPathComponent + "\n\n" + error.localizedDescription
             }
         }
     }
@@ -267,22 +270,22 @@ final class AppStore {
         guard zip.entries["manifest.json"] != nil else {
             throw AppError("Missing manifest — not a lesson package")
         }
-        let manData = try zip.data("manifest.json")
+        let manData = jsonText(try zip.data("manifest.json"))
         let man: Manifest
         do { man = try JSONDecoder().decode(Manifest.self, from: manData) }
-        catch { throw AppError(describeDecodeError(error, file: "manifest.json")) }
+        catch { throw AppError(describeDecodeError(error, file: "manifest.json", data: manData)) }
         guard zip.entries["lesson.json"] != nil else {
             throw AppError("This package predates lesson.json. Re-run package.py.")
         }
         guard zip.entries[man.media] != nil, !man.media.contains("/"), !man.id.contains("/") else {
             throw AppError("Missing media in package")
         }
-        let lessonData = try zip.data("lesson.json")
+        let lessonData = jsonText(try zip.data("lesson.json"))
         do {   // fail before writing anything
             let doc = try JSONDecoder().decode(LessonDoc.self, from: lessonData)
             if doc.segments.isEmpty { throw AppError("no readable sentences") }
         } catch {
-            throw AppError(describeDecodeError(error, file: "lesson.json"))
+            throw AppError(describeDecodeError(error, file: "lesson.json", data: lessonData))
         }
 
         // Build in a temporary folder, then swap in, so a failed import never
