@@ -5,7 +5,7 @@
  * available offline.
  */
 
-const CACHE = 'lingua-shell-v2';
+const CACHE = 'lingua-shell-v3';
 const SHELL = [
   './',
   './index.html',

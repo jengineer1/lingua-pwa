@@ -34,12 +34,12 @@ except ImportError:
 
 import anthropic
 
-MODEL = "claude-sonnet-4-5"
+MODEL = "claude-sonnet-5-5"
 WINDOW_BACK = 3
 WINDOW_FWD = 2
 
 # Prices per million tokens, for the running cost display.
-PRICE_IN, PRICE_OUT = 3.0, 15.0
+PRICE_IN, PRICE_OUT = 2.0, 10.0
 
 REGION_NOTE = (
     "The learner's target variety is {region} Spanish, but they listen to "

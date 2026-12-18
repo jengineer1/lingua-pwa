@@ -1479,7 +1479,7 @@ document.addEventListener('keydown', e => {
  * ===================================================================== */
 
 const API_URL = 'https://api.anthropic.com/v1/messages';
-const API_MODEL = 'claude-sonnet-4-5';
+const API_MODEL = 'claude-sonnet-5-5';
 
 const getKey = () => localStorage.getItem('lingua.key') || '';
 const setKey = k => localStorage.setItem('lingua.key', k.trim());
